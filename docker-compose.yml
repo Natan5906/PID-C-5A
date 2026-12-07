@@ -1,0 +1,409 @@
+name: pid-c-5a
+
+x-pipeline-build: &pipeline-build
+  context: ./src
+  dockerfile: pipeline.Dockerfile
+
+services:
+  mqtt:
+    image: eclipse-mosquitto:2.0.21
+    restart: unless-stopped
+    mem_limit: 64m
+    ports:
+      - "127.0.0.1:${MQTT_PORT:?Copy .env.example to .env}:1883"
+    volumes:
+      - ./config/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto_data:/mosquitto/data
+    networks:
+      - pid
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - mosquitto_pub -h localhost -t pid-healthcheck -m ok
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  kafka:
+    image: apache/kafka:3.9.1
+    restart: unless-stopped
+    mem_limit: 640m
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:29092,CONTROLLER://:29093,EXTERNAL://:9092
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://localhost:${KAFKA_PORT:?Copy .env.example to .env}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_NUM_PARTITIONS: "1"
+      KAFKA_HEAP_OPTS: -Xms256M -Xmx384M
+    ports:
+      - "127.0.0.1:${KAFKA_PORT:?Copy .env.example to .env}:9092"
+    volumes:
+      - kafka_storage:/var/lib/kafka/data
+    networks:
+      - pid
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:29092 --list >/dev/null 2>&1
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  mongodb:
+    image: mongo:8.0.4
+    restart: unless-stopped
+    mem_limit: 384m
+    command:
+      - mongod
+      - --wiredTigerCacheSizeGB
+      - "0.25"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?Copy .env.example to .env}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?Copy .env.example to .env}
+    ports:
+      - "127.0.0.1:${MONGO_PORT:?Copy .env.example to .env}:27017"
+    volumes:
+      - mongodb_data:/data/db
+    networks:
+      - pid
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          mongosh --quiet --username "$${MONGO_INITDB_ROOT_USERNAME}" --password
+          "$${MONGO_INITDB_ROOT_PASSWORD}" --authenticationDatabase admin
+          --eval "quit(db.adminCommand('ping').ok ? 0 : 1)"
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+
+  mysql:
+    image: mysql:8.4.4
+    restart: unless-stopped
+    mem_limit: 640m
+    command:
+      - --innodb-buffer-pool-size=128M
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Copy .env.example to .env}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:?Copy .env.example to .env}
+      MYSQL_USER: ${MYSQL_USER:?Copy .env.example to .env}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Copy .env.example to .env}
+    ports:
+      - "127.0.0.1:${MYSQL_PORT:?Copy .env.example to .env}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks:
+      - pid
+    healthcheck: &mysql-healthcheck
+      test:
+        - CMD-SHELL
+        - mysqladmin ping --host=127.0.0.1 --user=root --password="$${MYSQL_ROOT_PASSWORD}" --silent
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  warehouse:
+    image: mysql:8.4.4
+    restart: unless-stopped
+    mem_limit: 640m
+    command:
+      - --innodb-buffer-pool-size=128M
+    environment:
+      MYSQL_ROOT_PASSWORD: ${WAREHOUSE_ROOT_PASSWORD:?Copy .env.example to .env}
+      MYSQL_DATABASE: ${WAREHOUSE_DATABASE:?Copy .env.example to .env}
+      MYSQL_USER: ${WAREHOUSE_USER:?Copy .env.example to .env}
+      MYSQL_PASSWORD: ${WAREHOUSE_PASSWORD:?Copy .env.example to .env}
+    ports:
+      - "127.0.0.1:${WAREHOUSE_PORT:?Copy .env.example to .env}:3306"
+    volumes:
+      - warehouse_mysql_data:/var/lib/mysql
+    networks:
+      - pid
+    healthcheck: *mysql-healthcheck
+
+  dashboard:
+    build:
+      context: ./src
+      dockerfile: dashboard/Dockerfile
+    restart: unless-stopped
+    mem_limit: 384m
+    environment:
+      DASHBOARD_MODE: ${DASHBOARD_MODE:-live}
+      KAFKA_BOOTSTRAP: ${KAFKA_BOOTSTRAP:-kafka:29092}
+      KAFKA_AGGREGATE_TOPIC: ${KAFKA_AGGREGATE_TOPIC:-datacenter.rack.aggregate}
+      KAFKA_ALERT_TOPIC: ${KAFKA_ALERT_TOPIC:-datacenter.alert}
+      KAFKA_PUE_TOPIC: ${KAFKA_PUE_TOPIC:-datacenter.pue}
+      DASHBOARD_KAFKA_GROUP_ID: ${DASHBOARD_KAFKA_GROUP_ID:-pid-dashboard-live}
+      MONGO_HOST: mongodb
+      MONGO_PORT: "27017"
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?Copy .env.example to .env}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?Copy .env.example to .env}
+      MONGO_AUTH_SOURCE: admin
+      MONGO_DATABASE: ${MONGO_DATABASE:-pid_raw}
+      MONGO_QUALITY_REPORT_COLLECTION: ${MONGO_QUALITY_REPORT_COLLECTION:-quality_reports}
+      WAREHOUSE_HOST: warehouse
+      WAREHOUSE_PORT: "3306"
+      WAREHOUSE_USER: ${WAREHOUSE_USER:?Copy .env.example to .env}
+      WAREHOUSE_PASSWORD: ${WAREHOUSE_PASSWORD:?Copy .env.example to .env}
+      WAREHOUSE_DATABASE: ${WAREHOUSE_DATABASE:-pid_warehouse}
+    ports:
+      - "127.0.0.1:${DASHBOARD_PORT:-8501}:8501"
+    networks:
+      - pid
+    depends_on:
+      kafka:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+      warehouse:
+        condition: service_healthy
+      spark:
+        condition: service_started
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import urllib.request;
+          urllib.request.urlopen('http://127.0.0.1:8501/healthz', timeout=3).read()
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  simulator:
+    image: pid-c-5a-pipeline:local
+    build: *pipeline-build
+    restart: unless-stopped
+    mem_limit: 96m
+    command:
+      - python
+      - -m
+      - src.simulator
+      - --config
+      - /app/src/config/simulator.example.yaml
+    environment:
+      MQTT_HOST: mqtt
+      MQTT_PORT: "1883"
+      SIMULATOR_SEED: ${SIMULATOR_SEED:-2026}
+      MQTT_INJECTION_REPORT_TOPIC: ${MQTT_INJECTION_REPORT_TOPIC:-pid/datacenter/injection-report}
+      SIMULATOR_INTERVAL_SECONDS: ${SIMULATOR_INTERVAL_SECONDS:-1.0}
+      HOTSPOT_START_SECONDS: ${HOTSPOT_START_SECONDS:-600}
+      HOTSPOT_DURATION_SECONDS: ${HOTSPOT_DURATION_SECONDS:-600}
+      COUNTER_RESET_PROBABILITY: ${COUNTER_RESET_PROBABILITY:-0.01}
+      FAHRENHEIT_PROBABILITY: ${FAHRENHEIT_PROBABILITY:-0.02}
+      HEARTBEAT_MISS_PROBABILITY: ${HEARTBEAT_MISS_PROBABILITY:-0.01}
+      SIMULATOR_SILENCE_DEVICE_ID: ${SIMULATOR_SILENCE_DEVICE_ID:-}
+      SIMULATOR_SILENCE_START_SECONDS: ${SIMULATOR_SILENCE_START_SECONDS:-0}
+      SIMULATOR_SILENCE_DURATION_SECONDS: ${SIMULATOR_SILENCE_DURATION_SECONDS:-0}
+    depends_on:
+      mqtt:
+        condition: service_healthy
+      bridge:
+        condition: service_started
+      spark:
+        condition: service_started
+      raw-storage:
+        condition: service_started
+    networks:
+      - pid
+
+  bridge:
+    image: pid-c-5a-pipeline:local
+    build: *pipeline-build
+    restart: unless-stopped
+    mem_limit: 128m
+    command:
+      - python
+      - -m
+      - src.bridge
+    environment:
+      MQTT_HOST: mqtt
+      MQTT_PORT: "1883"
+      MQTT_TOPIC: ${MQTT_TOPIC:-pid/datacenter/telemetry}
+      MQTT_INJECTION_REPORT_TOPIC: ${MQTT_INJECTION_REPORT_TOPIC:-pid/datacenter/injection-report}
+      KAFKA_BOOTSTRAP: ${KAFKA_BOOTSTRAP:-kafka:29092}
+      KAFKA_RAW_TOPIC: ${KAFKA_RAW_TOPIC:-datacenter.telemetry}
+      KAFKA_INJECTION_REPORT_TOPIC: ${KAFKA_INJECTION_REPORT_TOPIC:-datacenter.injection_report}
+    depends_on:
+      mqtt:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    networks:
+      - pid
+
+  raw-storage:
+    image: pid-c-5a-pipeline:local
+    build: *pipeline-build
+    restart: unless-stopped
+    mem_limit: 192m
+    command:
+      - python
+      - -m
+      - src.raw_storage
+    environment:
+      KAFKA_BOOTSTRAP: ${KAFKA_BOOTSTRAP:-kafka:29092}
+      KAFKA_RAW_TOPIC: ${KAFKA_RAW_TOPIC:-datacenter.telemetry}
+      KAFKA_INJECTION_REPORT_TOPIC: ${KAFKA_INJECTION_REPORT_TOPIC:-datacenter.injection_report}
+      KAFKA_STORAGE_GROUP_ID: ${KAFKA_STORAGE_GROUP_ID:-pid-raw-mongo-storage}
+      MONGO_HOST: mongodb
+      MONGO_PORT: "27017"
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?Copy .env.example to .env}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?Copy .env.example to .env}
+      MONGO_AUTH_SOURCE: admin
+      MONGO_DATABASE: ${MONGO_DATABASE:-pid_raw}
+      MONGO_COLLECTION: ${MONGO_COLLECTION:-telemetry_raw}
+      MONGO_INJECTION_REPORT_COLLECTION: ${MONGO_INJECTION_REPORT_COLLECTION:-injection_reports}
+    depends_on:
+      kafka:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+    networks:
+      - pid
+
+  spark:
+    image: pid-c-5a-pipeline:local
+    build: *pipeline-build
+    restart: unless-stopped
+    mem_limit: 1536m
+    command:
+      - python
+      - -m
+      - src.spark_streaming
+      - --kafka-bootstrap
+      - ${KAFKA_BOOTSTRAP:-kafka:29092}
+      - --kafka-raw-topic
+      - ${KAFKA_RAW_TOPIC:-datacenter.telemetry}
+      - --aggregate-topic
+      - ${KAFKA_AGGREGATE_TOPIC:-datacenter.rack.aggregate}
+      - --alert-topic
+      - ${KAFKA_ALERT_TOPIC:-datacenter.alert}
+      - --pue-topic
+      - ${KAFKA_PUE_TOPIC:-datacenter.pue}
+    environment:
+      PYSPARK_SUBMIT_ARGS: --driver-memory 768m --conf spark.sql.shuffle.partitions=2 pyspark-shell
+      SPARK_LOCAL_IP: 127.0.0.1
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - pid
+
+  master-init:
+    image: pid-c-5a-pipeline:local
+    build: *pipeline-build
+    restart: "no"
+    command:
+      - python
+      - -m
+      - src.master_data
+      - --initialize
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_USER: ${MYSQL_USER:?Copy .env.example to .env}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Copy .env.example to .env}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-pid_master}
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks:
+      - pid
+
+  airflow:
+    build:
+      context: ./src
+      dockerfile: airflow.Dockerfile
+    restart: unless-stopped
+    mem_limit: 2560m
+    environment:
+      AIRFLOW_HOME: /opt/airflow
+      AIRFLOW__CORE__EXECUTOR: SequentialExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
+      AIRFLOW__CORE__PARALLELISM: "1"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      AIRFLOW__SCHEDULER__PARSING_PROCESSES: "1"
+      AIRFLOW__WEBSERVER__WORKERS: "1"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_ADMIN_USERNAME:?Copy .env.example to .env}
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?Copy .env.example to .env}
+      PYTHONPATH: /opt/airflow
+      MONGO_HOST: mongodb
+      MONGO_PORT: "27017"
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?Copy .env.example to .env}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?Copy .env.example to .env}
+      MONGO_AUTH_SOURCE: admin
+      MONGO_DATABASE: ${MONGO_DATABASE:-pid_raw}
+      MONGO_COLLECTION: ${MONGO_COLLECTION:-telemetry_raw}
+      MONGO_INJECTION_REPORT_COLLECTION: ${MONGO_INJECTION_REPORT_COLLECTION:-injection_reports}
+      MONGO_QUALITY_REPORT_COLLECTION: ${MONGO_QUALITY_REPORT_COLLECTION:-quality_reports}
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_USER: ${MYSQL_USER:?Copy .env.example to .env}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Copy .env.example to .env}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-pid_master}
+      WAREHOUSE_HOST: warehouse
+      WAREHOUSE_PORT: "3306"
+      WAREHOUSE_USER: ${WAREHOUSE_USER:?Copy .env.example to .env}
+      WAREHOUSE_PASSWORD: ${WAREHOUSE_PASSWORD:?Copy .env.example to .env}
+      WAREHOUSE_DATABASE: ${WAREHOUSE_DATABASE:-pid_warehouse}
+    command:
+      - bash
+      - -c
+      - rm -f /opt/airflow/airflow-webserver.pid && exec airflow standalone
+    ports:
+      - "127.0.0.1:${AIRFLOW_PORT:-8080}:8080"
+    volumes:
+      - airflow_data:/opt/airflow
+      - ./src:/opt/airflow/src:ro
+      - ./src/dags:/opt/airflow/dags:ro
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+      warehouse:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import urllib.request;
+          urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).read()
+      interval: 20s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+    networks:
+      - pid
+
+networks:
+  pid:
+    driver: bridge
+
+volumes:
+  mosquitto_data:
+  kafka_storage:
+  mongodb_data:
+  mysql_data:
+  warehouse_mysql_data:
+  airflow_data:
