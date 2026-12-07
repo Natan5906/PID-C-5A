@@ -1,0 +1,11 @@
+seed: 2026
+publish_interval_seconds: 1.0
+hotspot_start_seconds: 600
+hotspot_duration_seconds: 600
+counter_reset_probability: 0.01
+fahrenheit_probability: 0.02
+heartbeat_miss_probability: 0.01
+mqtt_host: localhost
+mqtt_port: 1883
+mqtt_topic: pid/datacenter/telemetry
+mqtt_injection_topic: pid/datacenter/injection-report

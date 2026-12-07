@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    {% if snapshot.mode == "LIVE" %}<meta http-equiv="refresh" content="10">{% endif %}
+    <title>Rak Server — Dashboard</title>
+    <style>
+      :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #10141c; color: #eef2f8; }
+      body { max-width: 1200px; margin: 0 auto; padding: 1.5rem; }
+      h1, h2, h3 { line-height: 1.2; }
+      h2 { margin-top: 2.5rem; border-bottom: 1px solid #343d4a; padding-bottom: .5rem; }
+      .demo { background: #614d08; border: 1px solid #d5ab36; border-radius: .5rem; padding: 1rem; font-weight: 700; }
+      .live { background: #123b2b; border: 1px solid #4dba83; border-radius: .5rem; padding: 1rem; font-weight: 700; }
+      .warning { background: #4a2d0b; border: 1px solid #d99a37; border-radius: .5rem; padding: 1rem; }
+      .metrics, .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; }
+      .metric, .panel { background: #1a202b; border: 1px solid #343d4a; border-radius: .5rem; padding: 1rem; }
+      .metric strong { display: block; font-size: 1.8rem; margin-top: .35rem; }
+      table { width: 100%; border-collapse: collapse; display: block; overflow-x: auto; }
+      th, td { padding: .55rem .7rem; border-bottom: 1px solid #343d4a; text-align: left; white-space: nowrap; }
+      th { color: #bec9d8; }
+      .empty { color: #b7c1ce; padding: 1rem; border: 1px dashed #536174; border-radius: .4rem; }
+      svg { display: block; width: 100%; height: auto; background: #151b24; border-radius: .35rem; }
+      .axis { stroke: #697789; stroke-width: 1; }
+      .grid { stroke: #343d4a; stroke-width: 1; }
+      .axis-label { fill: #c5cfdb; font-size: 12px; }
+      .data-line { fill: none; stroke: #64b5f6; stroke-width: 2.5; }
+      .data-point { stroke: #10141c; stroke-width: 1; }
+      @media (max-width: 600px) { body { padding: .8rem; } .charts { grid-template-columns: 1fr; } }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Dashboard Pemantauan Rak Server</h1>
+      {% if snapshot.mode == "DEMO" %}
+      <p class="demo" role="status">MODE DEMO — semua angka dan alert adalah data sintetis, bukan keluaran Spark atau warehouse.</p>
+      {% else %}
+      <p class="live" role="status">MODE LIVE — output Kafka: {{ snapshot.source_status }}{% if snapshot.source_last_received_at %}; record terakhir diterima {{ snapshot.source_last_received_at.isoformat() }}{% endif %}</p>
+      {% if snapshot.source_message %}
+      <p class="warning">{{ snapshot.source_message }}</p>
+      {% endif %}
+      {% endif %}
+      <p>Snapshot dibuat pada {{ snapshot.generated_at.isoformat() }}.</p>
+    </header>
+
+    <section aria-labelledby="pue-heading">
+      <h2 id="pue-heading">PUE</h2>
+      <div class="metrics">
+        <article class="metric">
+          <span>PUE per jam{% if snapshot.mode == "DEMO" %} (contoh){% endif %}</span>
+          <strong>{{ "%.2f"|format(snapshot.pue_hourly) if snapshot.pue_hourly is not none else "Belum tersedia" }}</strong>
+        </article>
+        <article class="metric">
+          <span>PUE per hari{% if snapshot.mode == "DEMO" %} (contoh){% endif %}</span>
+          <strong>{{ "%.2f"|format(snapshot.pue_daily) if snapshot.pue_daily is not none else "Belum tersedia" }}</strong>
+        </article>
+      </div>
+      {% if snapshot.pue_hourly is none or snapshot.pue_daily is none %}
+      <p class="empty">PUE belum tersedia.</p>
+      {% endif %}
+    </section>
+
+    {% if snapshot.mode == "LIVE" %}
+    <section aria-labelledby="quality-heading">
+      <h2 id="quality-heading">Kualitas Data (ETL)</h2>
+      <p role="status">MongoDB quality reports: {{ snapshot.quality_status }}{% if snapshot.quality_message %} — {{ snapshot.quality_message }}{% endif %}</p>
+      {% if snapshot.quality_report %}
+      <p>Quality report {{ snapshot.quality_report.report_id }}; periode {{ snapshot.quality_report.window_start.isoformat() }} — {{ snapshot.quality_report.window_end.isoformat() }}.</p>
+      <table>
+        <thead><tr><th>Jenis injeksi</th><th>Inserted</th><th>Captured</th></tr></thead>
+        <tbody>{% for row in snapshot.quality_report.injections %}
+          <tr>
+            <td>{% if row.category == "counter_reset" %}Counter reset{% elif row.category == "unit_inconsistent" %}Satuan suhu tidak konsisten{% elif row.category == "heartbeat_missing" %}Heartbeat hilang{% else %}{{ row.category }}{% endif %}</td>
+            <td>{{ row.inserted }}</td>
+            <td>{{ row.captured }}</td>
+          </tr>
+        {% endfor %}</tbody>
+      </table>
+      {% else %}<p class="empty">Belum ada quality report ETL.</p>{% endif %}
+    </section>
+
+    <section aria-labelledby="warehouse-heading">
+      <h2 id="warehouse-heading">Ringkasan warehouse 7 hari</h2>
+      <p role="status">Warehouse: {{ snapshot.warehouse_status }}{% if snapshot.warehouse_message %} — {{ snapshot.warehouse_message }}{% endif %}</p>
+      <h3>Rak dengan alert terbanyak</h3>
+      {% if snapshot.problematic_racks %}
+      <table>
+        <thead><tr><th>Rak</th><th>Lokasi</th><th>Total alert</th><th>Hotspot</th><th>Heartbeat</th></tr></thead>
+        <tbody>{% for rack in snapshot.problematic_racks %}
+          <tr><td>{{ rack.rack_id }}</td><td>{{ rack.location }}</td><td>{{ rack.alert_count }}</td><td>{{ rack.hotspot_count }}</td><td>{{ rack.heartbeat_count }}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+      {% else %}<p class="empty">Belum ada fakta alert dalam warehouse untuk tujuh hari terakhir.</p>{% endif %}
+
+      <h3>Tren PUE harian</h3>
+      {% if snapshot.daily_pue_trend %}
+      <table>
+        <thead><tr><th>Tanggal UTC</th><th>PUE</th><th>Daya fasilitas (kW)</th></tr></thead>
+        <tbody>{% for point in snapshot.daily_pue_trend %}
+          <tr><td>{{ point.day.isoformat() }}</td><td>{{ "%.2f"|format(point.pue) }}</td><td>{{ "%.2f"|format(point.facility_power_kw) }}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+      {% else %}<p class="empty">Belum ada fakta PUE harian dalam warehouse.</p>{% endif %}
+    </section>
+    {% endif %}
+
+    <section aria-labelledby="one-minute-heading">
+      <h2 id="one-minute-heading">Agregat 1 menit per rak</h2>
+      {% if snapshot.one_minute %}
+      <table>
+        <thead><tr><th>Waktu</th><th>Rak</th><th>Inlet (°C)</th><th>Outlet (°C)</th><th>CPU (%)</th><th>Daya (kW)</th></tr></thead>
+        <tbody>
+        {% for row in snapshot.one_minute %}
+          <tr><td>{{ row.observed_at.isoformat() }}</td><td>{{ row.rack_id }}</td><td>{{ row.inlet_c if row.inlet_c is not none else "—" }}</td><td>{{ row.outlet_c if row.outlet_c is not none else "—" }}</td><td>{{ row.cpu_pct if row.cpu_pct is not none else "—" }}</td><td>{{ row.power_kw if row.power_kw is not none else "—" }}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      {% else %}<p class="empty">Belum ada data untuk agregat 1 menit.</p>{% endif %}
+    </section>
+
+    <section aria-labelledby="five-minute-heading">
+      <h2 id="five-minute-heading">Agregat 5 menit per rak</h2>
+      {% if snapshot.five_minute %}
+      <table>
+        <thead><tr><th>Waktu</th><th>Rak</th><th>Inlet (°C)</th><th>Outlet (°C)</th><th>CPU (%)</th><th>Daya (kW)</th></tr></thead>
+        <tbody>
+        {% for row in snapshot.five_minute %}
+          <tr><td>{{ row.observed_at.isoformat() }}</td><td>{{ row.rack_id }}</td><td>{{ row.inlet_c if row.inlet_c is not none else "—" }}</td><td>{{ row.outlet_c if row.outlet_c is not none else "—" }}</td><td>{{ row.cpu_pct if row.cpu_pct is not none else "—" }}</td><td>{{ row.power_kw if row.power_kw is not none else "—" }}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      {% else %}<p class="empty">Belum ada data untuk agregat 5 menit.</p>{% endif %}
+    </section>
+
+    <section aria-labelledby="hotspot-heading">
+      <h2 id="hotspot-heading">Hotspot</h2>
+      <h3>Hotspot aktif</h3>
+      {% if snapshot.hotspots %}
+      <table>
+        <thead><tr><th>Rak</th><th>Window (menit)</th><th>Inlet rata-rata (°C)</th><th>Ambang (°C)</th></tr></thead>
+        <tbody>{% for alert in snapshot.hotspots %}
+          <tr><td>{{ alert.rack_id }}</td><td>{{ alert.window_minutes if alert.window_minutes is not none else "—" }}</td><td>{{ alert.average_inlet_c if alert.average_inlet_c is not none else "—" }}</td><td>{{ alert.threshold_c if alert.threshold_c is not none else "—" }}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+      {% else %}<p class="empty">Belum ada hotspot aktif.</p>{% endif %}
+      {% if snapshot.mode == "LIVE" %}
+      <h3>Event hotspot 24 jam</h3>
+      {% if snapshot.recent_hotspots %}
+      <table>
+        <thead><tr><th>Waktu UTC</th><th>Status</th><th>Rak</th><th>Window (menit)</th><th>Inlet rata-rata (°C)</th><th>Ambang (°C)</th></tr></thead>
+        <tbody>{% for event in snapshot.recent_hotspots %}
+          <tr>
+            <td>{{ event.occurred_at.isoformat() }}</td>
+            <td>{{ "Aktif" if event.status == "active" else "Pulih" }}</td>
+            <td>{{ event.rack_id }}</td>
+            <td>{{ event.window_minutes if event.window_minutes is not none else "—" }}</td>
+            <td>{{ event.average_inlet_c if event.average_inlet_c is not none else "—" }}</td>
+            <td>{{ event.threshold_c if event.threshold_c is not none else "—" }}</td>
+          </tr>
+        {% endfor %}</tbody>
+      </table>
+      {% else %}<p class="empty">Belum ada event hotspot dalam 24 jam terakhir.</p>{% endif %}
+      {% endif %}
+    </section>
+
+    <section aria-labelledby="heartbeat-heading">
+      <h2 id="heartbeat-heading">Heartbeat hilang</h2>
+      {% if snapshot.missing_heartbeats %}
+      <table>
+        <thead><tr><th>Device</th><th>Terakhir terlihat</th><th>Detik sejak terakhir terlihat</th></tr></thead>
+        <tbody>{% for alert in snapshot.missing_heartbeats %}
+          <tr><td>{{ alert.device_id }}</td><td>{{ alert.last_seen_at.isoformat() if alert.last_seen_at is not none else "—" }}</td><td>{{ alert.seconds_since_last_seen if alert.seconds_since_last_seen is not none else "—" }}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+      {% else %}<p class="empty">Belum ada heartbeat hilang.</p>{% endif %}
+    </section>
+
+    <section aria-labelledby="history-heading">
+      <h2 id="history-heading">{% if snapshot.mode == "DEMO" %}Tren historis sintetis dan korelasi{% else %}Tren historis dan korelasi telemetri{% endif %}</h2>
+      {% if line_charts %}
+      <div class="charts">
+        {% for chart in line_charts %}
+        <article class="panel">
+          <h3>{{ chart.title }}</h3>
+          {% if chart.points %}
+          <svg viewBox="0 0 720 260" role="img" aria-label="{{ chart.title }}">
+            <line class="grid" x1="58" y1="20" x2="702" y2="20"></line>
+            <line class="grid" x1="58" y1="218" x2="702" y2="218"></line>
+            <line class="axis" x1="58" y1="20" x2="58" y2="218"></line>
+            <line class="axis" x1="58" y1="218" x2="702" y2="218"></line>
+            <text class="axis-label" x="58" y="244">{{ chart.points[0].time_label }}</text>
+            <text class="axis-label" x="702" y="244" text-anchor="end">{{ chart.points[-1].time_label }}</text>
+            <text class="axis-label" x="12" y="24">{{ chart.maximum }} {{ chart.unit }}</text>
+            <text class="axis-label" x="12" y="218">{{ chart.minimum }} {{ chart.unit }}</text>
+            {% if chart.points|length > 1 %}
+            <polyline class="data-line" data-chart="{{ chart.id }}" points="{{ chart.line_points }}"></polyline>
+            {% endif %}
+            {% for point in chart.points %}
+            <circle class="data-point" data-chart="{{ chart.id }}" cx="{{ point.x }}" cy="{{ point.y }}" r="4" fill="#64b5f6">
+              <title>{{ point.timestamp }} — {{ "%.1f"|format(point.value) }} {{ chart.unit }}</title>
+            </circle>
+            {% endfor %}
+          </svg>
+          {% else %}<p class="empty">Tidak ada nilai valid untuk grafik ini.</p>{% endif %}
+        </article>
+        {% endfor %}
+      </div>
+      {% else %}<p class="empty">Belum ada data historis untuk grafik.</p>{% endif %}
+
+      {% if scatter_charts %}
+      <h3>Korelasi CPU, suhu, dan daya</h3>
+      <div class="charts">
+        {% for chart in scatter_charts %}
+        <article class="panel">
+          <h3>{{ chart.title }}</h3>
+          {% if chart.points %}
+          <svg viewBox="0 0 720 260" role="img" aria-label="{{ chart.title }}">
+            <line class="grid" x1="58" y1="20" x2="702" y2="20"></line>
+            <line class="grid" x1="58" y1="218" x2="702" y2="218"></line>
+            <line class="axis" x1="58" y1="20" x2="58" y2="218"></line>
+            <line class="axis" x1="58" y1="218" x2="702" y2="218"></line>
+            <text class="axis-label" x="58" y="238">{{ chart.minimum_x }} {{ chart.x_unit }}</text>
+            <text class="axis-label" x="702" y="238" text-anchor="end">{{ chart.maximum_x }} {{ chart.x_unit }}</text>
+            <text class="axis-label" x="12" y="24">{{ chart.maximum_y }} {{ chart.y_unit }}</text>
+            <text class="axis-label" x="12" y="218">{{ chart.minimum_y }} {{ chart.y_unit }}</text>
+            {% for point in chart.points %}
+            <circle class="data-point" data-chart="{{ chart.id }}" cx="{{ point.x }}" cy="{{ point.y }}" r="4" fill="{{ point.color }}">
+              <title>{{ point.rack_id }} — {{ "%.1f"|format(point.x_value) }} {{ chart.x_unit }}, {{ "%.1f"|format(point.y_value) }} {{ chart.y_unit }}</title>
+            </circle>
+            {% endfor %}
+          </svg>
+          {% else %}<p class="empty">Tidak ada pasangan nilai valid untuk grafik ini.</p>{% endif %}
+        </article>
+        {% endfor %}
+      </div>
+      {% endif %}
+      {% if snapshot.mode == "DEMO" %}
+      <p class="empty">Mode demo menggunakan data sintetis. Kontrak dan sumber tren produksi menunggu kesepakatan Spark dan warehouse.</p>
+      {% else %}
+      <p class="empty">Riwayat metrik telemetri belum tersedia di warehouse. Ringkasan alert dan tren PUE harian di atas menggunakan data warehouse; data historis demo tidak digunakan dalam mode live.</p>
+      {% endif %}
+    </section>
+  </body>
+</html>

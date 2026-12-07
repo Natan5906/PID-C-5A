@@ -1,0 +1,6 @@
+Flask==3.1.1
+gunicorn==23.0.0
+kafka-python>=2.0,<3
+pymongo>=4.9,<5
+mysql-connector-python>=9,<10
+pandas>=2.2,<3
