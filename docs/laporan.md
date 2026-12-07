@@ -416,9 +416,10 @@ Rencana video maksimal 4 menit 50 detik tersedia di
 | Natanael Steve Irwanto | Riwayat lokal menunjukkan commit `39a4860` oleh `Natan5906` untuk spesifikasi Topik 5A dan tiket kelompok. | Komponen implementasi lain atau kontribusi lanjutan belum terverifikasi dalam riwayat lokal yang diperiksa; minta anggota mengonfirmasi bukti/commit. |
 | Decsa Putra Limansantoso | Simulator, bridge, Spark rules, dan entry point streaming diatribusikan sebagai paket Decsa dalam dokumentasi integrasi. | Commit lokal khusus Decsa tidak tampak pada `git log` yang diperiksa; minta anggota mengonfirmasi commit atau bukti asal/kontribusinya. |
 
-Tabel di atas adalah inventaris bukti yang tersedia, bukan refleksi pribadi.
-Setiap anggota harus menambahkan refleksi dengan kata-katanya sendiri dan
-memeriksa atribusi sebelum laporan dikumpulkan.
+Ringkasan kontribusi dan pembelajaran berdasarkan pembagian tiket tersedia di
+[refleksi/](../refleksi/): Decsa 01–03, Natanael 04–06, dan Reinhad 07–09.
+Dokumen tersebut merangkum cakupan tugas dan status proyek, bukan pernyataan
+pengalaman pribadi anggota.
 
 ### Pernyataan penggunaan AI
 
@@ -450,6 +451,7 @@ menambahkan penggunaan AI anggota lain jika ada.
 - [Integrasi Decsa, kontrak Kafka/Spark, dan semantik PUE](./integrasi-decsapipeline.md)
 - [Kerangka slide demo](./outline-slide-demo.md)
 - [Skenario video demo](./skenario-video-demo.md)
+- [Draf refleksi anggota](../refleksi/)
 - [Tiket 01–09 dan progress](../.scratch/pid-topic-5a/issues/)
 
 **Kesimpulan:** stack lokal, jalur LIVE hotspot/PUE, dashboard, dan run manual
